@@ -81,17 +81,24 @@ function getFrequencyLabel(value) {
 function CustomTooltip({ active, payload, label }) {
   if (!active || !payload || !payload.length) return null;
 
-  const visibleItems = payload.filter((item) => item.value !== null && item.value !== undefined);
+  const visibleItems = payload.filter(
+    (item) => item.value !== null && item.value !== undefined
+  );
 
   return (
     <div className="custom-tooltip">
       <div className="tooltip-title">{label}</div>
+
       {visibleItems.map((item) => (
-        <div className="tooltip-row" key={item.dataKey}>
+        <div className="tooltip-row" key={`${item.dataKey}-${item.name}`}>
           <span className="tooltip-dot" style={{ background: item.color }} />
           <span>{item.name}</span>
           <strong>
-            {item.dataKey === "volume" ? formatNumber(item.value) : formatMoney(item.value)}
+            {item.dataKey === "volume"
+              ? formatNumber(item.value)
+              : item.dataKey === "changePct"
+              ? `${Number(item.value).toFixed(2)}%`
+              : formatMoney(item.value)}
           </strong>
         </div>
       ))}
@@ -159,7 +166,9 @@ function PriceDashboardChart({ result }) {
       volume: null,
     }));
 
-    return connectPoint ? [...historyRows, connectPoint, ...forecastRows] : [...historyRows, ...forecastRows];
+    return connectPoint
+      ? [...historyRows, connectPoint, ...forecastRows]
+      : [...historyRows, ...forecastRows];
   }, [result]);
 
   if (!result) return null;
@@ -200,18 +209,11 @@ function PriceDashboardChart({ result }) {
         <ResponsiveContainer width="100%" height="100%">
           <ComposedChart data={chartData} margin={{ top: 20, right: 30, bottom: 20, left: 20 }}>
             <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
-            <XAxis
-              dataKey="date"
-              tick={{ fontSize: 11, fill: "#64748b" }}
-              minTickGap={28}
-            />
-            <YAxis
-              tickFormatter={formatCompact}
-              tick={{ fontSize: 11, fill: "#64748b" }}
-              width={70}
-            />
+            <XAxis dataKey="date" tick={{ fontSize: 11, fill: "#64748b" }} minTickGap={28} />
+            <YAxis tickFormatter={formatCompact} tick={{ fontSize: 11, fill: "#64748b" }} width={70} />
             <Tooltip content={<CustomTooltip />} />
             <Legend />
+
             {forecastStart && (
               <ReferenceLine
                 x={forecastStart}
@@ -225,6 +227,7 @@ function PriceDashboardChart({ result }) {
                 }}
               />
             )}
+
             <Line
               type="monotone"
               dataKey="historical"
@@ -234,6 +237,7 @@ function PriceDashboardChart({ result }) {
               dot={false}
               connectNulls={false}
             />
+
             <Line
               type="monotone"
               dataKey="forecast"
@@ -244,6 +248,7 @@ function PriceDashboardChart({ result }) {
               dot={{ r: 4, strokeWidth: 2 }}
               connectNulls
             />
+
             <Line
               type="monotone"
               dataKey="upper"
@@ -253,6 +258,7 @@ function PriceDashboardChart({ result }) {
               dot={false}
               connectNulls
             />
+
             <Line
               type="monotone"
               dataKey="lower"
@@ -262,6 +268,7 @@ function PriceDashboardChart({ result }) {
               dot={false}
               connectNulls
             />
+
             <Brush
               dataKey="date"
               height={28}
@@ -279,32 +286,134 @@ function PriceDashboardChart({ result }) {
 function ForecastBarChart({ result }) {
   if (!result) return null;
 
+  const forecastValues = result.forecastData.map((item) => item.forecast);
+  const minForecast = Math.min(...forecastValues);
+  const maxForecast = Math.max(...forecastValues);
+
+  const rawRange = maxForecast - minForecast;
+  const safeRange = rawRange === 0 ? maxForecast * 0.02 : rawRange;
+
+  const padding = Math.max(safeRange * 0.45, 800);
+  const yMin = Math.max(0, Math.floor(minForecast - padding));
+  const yMax = Math.ceil(maxForecast + padding);
+
+  const averageForecast =
+    forecastValues.reduce((sum, value) => sum + value, 0) / forecastValues.length;
+
+  const enhancedData = result.forecastData.map((item, index) => {
+    const previousValue =
+      index === 0
+        ? result.latestPrice || item.forecast
+        : result.forecastData[index - 1].forecast;
+
+    const changePct = previousValue
+      ? ((item.forecast - previousValue) / previousValue) * 100
+      : 0;
+
+    return {
+      ...item,
+      changePct: Number(changePct.toFixed(2)),
+      average: Math.round(averageForecast),
+    };
+  });
+
   return (
     <div className="chart-card">
       <div className="card-heading compact">
         <div>
           <h2>Forecast Distribution</h2>
-          <p>Dự báo theo từng kỳ, có thể hover để xem giá.</p>
+          <p>
+            Biểu đồ dự báo theo từng kỳ. Trục Y được tự động thu hẹp theo vùng giá dự báo
+            để thể hiện rõ mức chênh lệch giữa các kỳ.
+          </p>
+        </div>
+      </div>
+
+      <div className="forecast-stat-row">
+        <div>
+          <span>Min Forecast</span>
+          <strong>{formatMoney(minForecast)}</strong>
+        </div>
+        <div>
+          <span>Average Forecast</span>
+          <strong>{formatMoney(averageForecast)}</strong>
+        </div>
+        <div>
+          <span>Max Forecast</span>
+          <strong>{formatMoney(maxForecast)}</strong>
+        </div>
+        <div>
+          <span>Range</span>
+          <strong>{formatMoney(maxForecast - minForecast)}</strong>
         </div>
       </div>
 
       <div className="chart-container medium">
         <ResponsiveContainer width="100%" height="100%">
-          <BarChart data={result.forecastData} margin={{ top: 20, right: 24, bottom: 20, left: 20 }}>
+          <ComposedChart data={enhancedData} margin={{ top: 24, right: 28, bottom: 24, left: 24 }}>
             <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+
             <XAxis dataKey="date" tick={{ fontSize: 11, fill: "#64748b" }} minTickGap={18} />
-            <YAxis tickFormatter={formatCompact} tick={{ fontSize: 11, fill: "#64748b" }} />
+
+            <YAxis
+              domain={[yMin, yMax]}
+              tickFormatter={formatCompact}
+              tick={{ fontSize: 11, fill: "#64748b" }}
+              width={72}
+            />
+
             <Tooltip content={<CustomTooltip />} />
+
             <Legend />
-            <Bar dataKey="forecast" name="Forecast Price" fill="#60a5fa" radius={[8, 8, 0, 0]} />
+
+            <ReferenceLine
+              y={Math.round(averageForecast)}
+              stroke="#f59e0b"
+              strokeDasharray="6 6"
+              label={{
+                value: "Average",
+                position: "insideTopRight",
+                fill: "#d97706",
+                fontSize: 12,
+              }}
+            />
+
+            <Bar
+              dataKey="forecast"
+              name="Forecast Price"
+              fill="#60a5fa"
+              radius={[8, 8, 0, 0]}
+              barSize={48}
+            />
+
+            <Line
+              type="monotone"
+              dataKey="forecast"
+              name="Forecast Trend"
+              stroke="#1d4ed8"
+              strokeWidth={3}
+              dot={{ r: 4, strokeWidth: 2, fill: "#ffffff" }}
+              activeDot={{ r: 7 }}
+            />
+
+            <Line
+              type="monotone"
+              dataKey="average"
+              name="Average Forecast"
+              stroke="#f59e0b"
+              strokeWidth={2}
+              strokeDasharray="5 5"
+              dot={false}
+            />
+
             <Brush
               dataKey="date"
-              height={24}
+              height={26}
               stroke="#2563eb"
-              travellerWidth={10}
+              travellerWidth={12}
               tickFormatter={(value) => String(value).slice(5)}
             />
-          </BarChart>
+          </ComposedChart>
         </ResponsiveContainer>
       </div>
     </div>
@@ -375,7 +484,9 @@ function ControlPanel({
             </option>
           ))}
         </select>
-        <small>{selectedStock?.sector} · {selectedStock?.exchange}</small>
+        <small>
+          {selectedStock?.sector} · {selectedStock?.exchange}
+        </small>
       </div>
 
       <div className="field">
@@ -618,9 +729,14 @@ export default function App() {
               <section className="asset-header">
                 <div>
                   <p>Active Asset</p>
-                  <h2>{result.symbol} · {result.companyName}</h2>
-                  <span>{result.sector} · {result.exchange} · {getFrequencyLabel(result.frequency)}</span>
+                  <h2>
+                    {result.symbol} · {result.companyName}
+                  </h2>
+                  <span>
+                    {result.sector} · {result.exchange} · {getFrequencyLabel(result.frequency)}
+                  </span>
                 </div>
+
                 <div className="asset-actions">
                   <button onClick={() => downloadForecastCSV(result)}>Export CSV</button>
                 </div>
@@ -637,17 +753,37 @@ export default function App() {
 
               <section className="dashboard-layout">
                 <PriceDashboardChart result={result} />
+
                 <div className="right-stack">
                   <VolumeChart result={result} />
+
                   <div className="panel">
                     <h2>Market Snapshot</h2>
                     <div className="snapshot-grid">
-                      <div><span>Symbol</span><strong>{result.symbol}</strong></div>
-                      <div><span>Company</span><strong>{result.companyName}</strong></div>
-                      <div><span>Sector</span><strong>{result.sector}</strong></div>
-                      <div><span>Exchange</span><strong>{result.exchange}</strong></div>
-                      <div><span>Trend</span><strong>{getTrendText(result.trendSignal)}</strong></div>
-                      <div><span>Frequency</span><strong>{getFrequencyLabel(result.frequency)}</strong></div>
+                      <div>
+                        <span>Symbol</span>
+                        <strong>{result.symbol}</strong>
+                      </div>
+                      <div>
+                        <span>Company</span>
+                        <strong>{result.companyName}</strong>
+                      </div>
+                      <div>
+                        <span>Sector</span>
+                        <strong>{result.sector}</strong>
+                      </div>
+                      <div>
+                        <span>Exchange</span>
+                        <strong>{result.exchange}</strong>
+                      </div>
+                      <div>
+                        <span>Trend</span>
+                        <strong>{getTrendText(result.trendSignal)}</strong>
+                      </div>
+                      <div>
+                        <span>Frequency</span>
+                        <strong>{getFrequencyLabel(result.frequency)}</strong>
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -793,8 +929,10 @@ export default function App() {
                 <div className="panel">
                   <h2>Executive Summary</h2>
                   <p>{result.insights.summary}</p>
+
                   <h2>Risk Diagnosis</h2>
                   <p>{result.insights.diagnosis}</p>
+
                   <h2>Analyst View</h2>
                   <p>{result.insights.actionView}</p>
                 </div>
