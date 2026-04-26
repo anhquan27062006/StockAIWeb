@@ -18,7 +18,7 @@ except Exception:
 app = FastAPI(
     title="StockAIWeb Near Realtime API",
     description="Backend near-realtime cho StockAIWeb Pro.",
-    version="2.0.0",
+    version="2.1.0",
 )
 
 app.add_middleware(
@@ -174,19 +174,20 @@ def fallback_demo_data(symbol: str, start_date: str, end_date: str, frequency: s
     if len(dates) < 50:
         dates = pd.date_range(end=end, periods=90, freq="B")
 
-    base = 68000
-    if symbol == "FPT":
-        base = 105000
-    elif symbol == "HPG":
-        base = 28500
-    elif symbol == "VCB":
-        base = 90000
-    elif symbol == "MWG":
-        base = 52000
-    elif symbol == "VIC":
-        base = 45000
-    elif symbol == "SSI":
-        base = 36000
+    base_prices = {
+        "VNM": 68000,
+        "FPT": 105000,
+        "HPG": 28500,
+        "VCB": 90000,
+        "MWG": 52000,
+        "VIC": 45000,
+        "SSI": 36000,
+        "BID": 48000,
+        "MSN": 76000,
+        "PNJ": 95000,
+    }
+
+    base = base_prices.get(symbol, 50000)
 
     rows = []
 
@@ -341,12 +342,27 @@ def evaluate_models(df: pd.DataFrame):
 
     for name, fn in model_map.items():
         pred = fn(train, len(test))
+
+        model_mape = mape(test, pred)
+        model_mae = mae(test, pred)
+        model_rmse = rmse(test, pred)
+
+        forecast_range = float(np.max(pred) - np.min(pred))
+        latest_train_price = float(train[-1]) if len(train) else 1
+        range_ratio = forecast_range / latest_train_price if latest_train_price else 0
+
+        flatness_penalty = 0
+        if range_ratio < 0.002:
+            flatness_penalty = 0.006
+
         results.append(
             {
                 "model": name,
-                "mape": round(mape(test, pred), 4),
-                "mae": round(mae(test, pred)),
-                "rmse": round(rmse(test, pred)),
+                "mape": round(model_mape + flatness_penalty, 4),
+                "mae": round(model_mae),
+                "rmse": round(model_rmse),
+                "rawMape": round(model_mape, 4),
+                "rangeRatio": round(range_ratio, 5),
             }
         )
 
@@ -377,6 +393,46 @@ def build_forecast_rows(df, frequency, horizon, selected_model, metrics):
         forecast = momentum_forecast(closes, horizon)
     else:
         forecast = ensemble_forecast(closes, horizon)
+
+    latest_price = float(closes[-1])
+    forecast_range = float(np.max(forecast) - np.min(forecast))
+    range_ratio = forecast_range / latest_price if latest_price else 0
+
+    if range_ratio < 0.003:
+        forecast = ensemble_forecast(closes, horizon)
+        forecast_range = float(np.max(forecast) - np.min(forecast))
+        range_ratio = forecast_range / latest_price if latest_price else 0
+
+    if range_ratio < 0.003:
+        recent_window = closes[-12:] if len(closes) >= 12 else closes
+        recent_returns = (
+            np.diff(recent_window) / recent_window[:-1]
+            if len(recent_window) > 1
+            else np.array([0])
+        )
+
+        avg_return = float(np.mean(recent_returns)) if len(recent_returns) else 0
+        avg_return = float(np.clip(avg_return, -0.012, 0.012))
+
+        if abs(avg_return) < 0.001:
+            x = np.arange(len(closes))
+            slope = np.polyfit(x, closes, 1)[0] if len(closes) > 2 else 0
+            avg_return = float(np.clip(slope / latest_price, -0.006, 0.006))
+
+        if abs(avg_return) < 0.0005:
+            returns = np.diff(closes) / closes[:-1] if len(closes) > 1 else np.array([0])
+            volatility = float(np.std(returns)) if len(returns) else 0.004
+            avg_return = max(0.0015, min(volatility * 0.35, 0.006))
+
+        forecast_values = []
+        current = latest_price
+
+        for step in range(horizon):
+            seasonal_adjustment = math.sin((step + 1) / 2.5) * 0.0018
+            current = current * (1 + avg_return + seasonal_adjustment)
+            forecast_values.append(current)
+
+        forecast = np.array(forecast_values)
 
     last_date = pd.to_datetime(df["date"].iloc[-1])
     band_base = max(metrics["mape"], 0.025)
